@@ -4,24 +4,7 @@
  * Persistent memory backed by Supabase for cross-session continuity
  */
 
-import { createClient } from '@supabase/supabase-js';
-
-// Initialize Supabase client
-let supabase = null;
-
-function getSupabase() {
-  if (supabase) return supabase;
-
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_KEY;
-
-  if (!url || !key) {
-    throw new Error('SUPABASE_URL and SUPABASE_KEY must be set');
-  }
-
-  supabase = createClient(url, key);
-  return supabase;
-}
+import { MemoryService } from '../src/services/memoryService.js';
 
 // Tool definitions
 export const memoryTools = [
@@ -237,59 +220,17 @@ export const memoryTools = [
 
 // Tool handlers
 export async function handleMemoryTool(name, args) {
-  const db = getSupabase();
+  const service = MemoryService.initialize();
 
   switch (name) {
     case 'memory_start_session': {
-      // Get recent sessions
-      const { data: sessions } = await db
-        .from('sessions')
-        .select('*')
-        .order('ended_at', { ascending: false })
-        .limit(3);
+      const data = await service.startSession(args.project_name);
 
-      // Get active projects
-      const { data: projects } = await db
-        .from('projects')
-        .select('*')
-        .neq('status', 'published')
-        .order('updated_at', { ascending: false });
-
-      // Get creative preferences (lessons that worked)
-      const { data: lessons } = await db
-        .from('creative_memory')
-        .select('*')
-        .eq('worked', true)
-        .order('created_at', { ascending: false })
-        .limit(10);
-
-      // If specific project requested, get it
-      let focusProject = null;
-      if (args.project_name) {
-        const { data } = await db
-          .from('projects')
-          .select('*')
-          .ilike('name', `%${args.project_name}%`)
-          .single();
-        focusProject = data;
-      }
-
-      // Create new session
-      const { data: session } = await db
-        .from('sessions')
-        .insert({
-          started_at: new Date().toISOString(),
-          project_id: focusProject?.id,
-        })
-        .select()
-        .single();
-
-      // Format response
       let response = '# Session Started\n\n';
 
-      if (sessions?.length > 0) {
+      if (data.recentSessions.length > 0) {
         response += '## Recent Sessions\n';
-        for (const s of sessions) {
+        for (const s of data.recentSessions) {
           response += `- ${s.ended_at?.slice(0, 10) || 'In progress'}: ${s.summary || 'No summary'}\n`;
           if (s.open_questions?.length > 0) {
             response += `  Open questions: ${s.open_questions.join(', ')}\n`;
@@ -298,56 +239,41 @@ export async function handleMemoryTool(name, args) {
         response += '\n';
       }
 
-      if (focusProject) {
-        response += `## Current Project: ${focusProject.name}\n`;
-        response += `- Status: ${focusProject.status}\n`;
-        response += `- Word count: ${focusProject.word_count || 'N/A'}\n`;
-        if (focusProject.notes) {
-          response += `- Notes: ${focusProject.notes}\n`;
+      if (data.focusProject) {
+        response += `## Current Project: ${data.focusProject.name}\n`;
+        response += `- Status: ${data.focusProject.status}\n`;
+        response += `- Word count: ${data.focusProject.word_count || 'N/A'}\n`;
+        if (data.focusProject.notes) {
+          response += `- Notes: ${data.focusProject.notes}\n`;
         }
         response += '\n';
-      } else if (projects?.length > 0) {
+      } else if (data.activeProjects.length > 0) {
         response += '## Active Projects\n';
-        for (const p of projects) {
+        for (const p of data.activeProjects) {
           response += `- ${p.name} (${p.status}) - ${p.word_count || 0} words\n`;
         }
         response += '\n';
       }
 
-      if (lessons?.length > 0) {
+      if (data.lessons.length > 0) {
         response += '## Creative Preferences\n';
-        for (const l of lessons) {
+        for (const l of data.lessons) {
           response += `- [${l.category}] ${l.content}\n`;
         }
       }
 
       return {
         content: [{ type: 'text', text: response }],
-        _meta: { session_id: session.id },
+        _meta: { session_id: data.session.id },
       };
     }
 
     case 'memory_end_session': {
-      // Find current session (most recent without end time)
-      const { data: currentSession } = await db
-        .from('sessions')
-        .select('*')
-        .is('ended_at', null)
-        .order('started_at', { ascending: false })
-        .limit(1)
-        .single();
-
-      if (currentSession) {
-        await db
-          .from('sessions')
-          .update({
-            ended_at: new Date().toISOString(),
-            summary: args.summary,
-            decisions_made: args.decisions_made || [],
-            open_questions: args.open_questions || [],
-          })
-          .eq('id', currentSession.id);
-      }
+      await service.endSession(
+        args.summary,
+        args.decisions_made,
+        args.open_questions
+      );
 
       return {
         content: [
@@ -360,13 +286,8 @@ export async function handleMemoryTool(name, args) {
     }
 
     case 'memory_get_project': {
-      const { data: project } = await db
-        .from('projects')
-        .select('*')
-        .ilike('name', `%${args.project_name}%`)
-        .single();
-
-      if (!project) {
+      const result = await service.getProject(args.project_name);
+      if (!result) {
         return {
           content: [
             { type: 'text', text: `Project "${args.project_name}" not found.` },
@@ -374,13 +295,7 @@ export async function handleMemoryTool(name, args) {
         };
       }
 
-      // Get recent feedback for this project
-      const { data: feedback } = await db
-        .from('feedback')
-        .select('*')
-        .eq('project_id', project.id)
-        .order('created_at', { ascending: false })
-        .limit(5);
+      const { project, feedback } = result;
 
       let response = `# ${project.name}\n\n`;
       response += `- Status: ${project.status}\n`;
@@ -415,13 +330,14 @@ export async function handleMemoryTool(name, args) {
     }
 
     case 'memory_update_project': {
-      const { data: existing } = await db
-        .from('projects')
-        .select('*')
-        .ilike('name', `%${args.project_name}%`)
-        .single();
+      const updated = await service.updateProject(args.project_name, {
+        status: args.status,
+        word_count: args.word_count,
+        current_draft_id: args.current_draft_id,
+        notes: args.notes,
+      });
 
-      if (!existing) {
+      if (!updated) {
         return {
           content: [
             { type: 'text', text: `Project "${args.project_name}" not found.` },
@@ -429,67 +345,37 @@ export async function handleMemoryTool(name, args) {
         };
       }
 
-      const updates = {
-        updated_at: new Date().toISOString(),
-      };
-
-      if (args.status) updates.status = args.status;
-      if (args.word_count) updates.word_count = args.word_count;
-      if (args.current_draft_id) updates.current_draft_id = args.current_draft_id;
-      if (args.notes) updates.notes = args.notes;
-
-      await db.from('projects').update(updates).eq('id', existing.id);
-
       return {
         content: [
           {
             type: 'text',
-            text: `Updated "${existing.name}": ${Object.keys(updates).filter(k => k !== 'updated_at').join(', ')}`,
+            text: `Updated "${updated.name}"`,
           },
         ],
       };
     }
 
     case 'memory_create_project': {
-      const { data: project, error } = await db
-        .from('projects')
-        .insert({
-          name: args.name,
-          description: args.description,
-          type: args.type || 'other',
-          status: 'idea',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .select()
-        .single();
-
-      if (error) {
-        throw new Error(`Failed to create project: ${error.message}`);
-      }
+      const project = await service.createProject(
+        args.name,
+        args.description,
+        args.type
+      );
 
       return {
         content: [
           {
             type: 'text',
-            text: `Created project "${args.name}" (${args.type || 'other'})`,
+            text: `Created project "${project.name}" (${project.type})`,
           },
         ],
       };
     }
 
     case 'memory_list_projects': {
-      let query = db.from('projects').select('*');
+      const projects = await service.listProjects(args.status);
 
-      if (args.status && args.status !== 'all') {
-        query = query.eq('status', args.status);
-      }
-
-      const { data: projects } = await query.order('updated_at', {
-        ascending: false,
-      });
-
-      if (!projects?.length) {
+      if (!projects.length) {
         return {
           content: [{ type: 'text', text: 'No projects found.' }],
         };
@@ -507,21 +393,12 @@ export async function handleMemoryTool(name, args) {
     }
 
     case 'memory_record_lesson': {
-      const { data, error } = await db
-        .from('creative_memory')
-        .insert({
-          content: args.lesson,
-          category: args.category,
-          worked: args.worked,
-          project_name: args.project_name,
-          created_at: new Date().toISOString(),
-        })
-        .select()
-        .single();
-
-      if (error) {
-        throw new Error(`Failed to record lesson: ${error.message}`);
-      }
+      await service.recordLesson(
+        args.lesson,
+        args.category,
+        args.worked,
+        args.project_name
+      );
 
       return {
         content: [
@@ -534,21 +411,9 @@ export async function handleMemoryTool(name, args) {
     }
 
     case 'memory_get_lessons': {
-      let query = db.from('creative_memory').select('*');
+      const lessons = await service.getLessons(args.category, args.worked_only);
 
-      if (args.category && args.category !== 'all') {
-        query = query.eq('category', args.category);
-      }
-
-      if (args.worked_only) {
-        query = query.eq('worked', true);
-      }
-
-      const { data: lessons } = await query.order('created_at', {
-        ascending: false,
-      });
-
-      if (!lessons?.length) {
+      if (!lessons.length) {
         return {
           content: [{ type: 'text', text: 'No lessons recorded yet.' }],
         };
@@ -576,25 +441,12 @@ export async function handleMemoryTool(name, args) {
     }
 
     case 'memory_record_feedback': {
-      // Find project
-      const { data: project } = await db
-        .from('projects')
-        .select('id')
-        .ilike('name', `%${args.project_name}%`)
-        .single();
-
-      const { error } = await db.from('feedback').insert({
-        project_id: project?.id,
-        project_name: args.project_name,
-        source: args.source,
-        feedback: args.feedback,
-        acted_on: args.acted_on || false,
-        created_at: new Date().toISOString(),
-      });
-
-      if (error) {
-        throw new Error(`Failed to record feedback: ${error.message}`);
-      }
+      await service.recordFeedback(
+        args.project_name,
+        args.source,
+        args.feedback,
+        args.acted_on
+      );
 
       return {
         content: [
@@ -607,58 +459,10 @@ export async function handleMemoryTool(name, args) {
     }
 
     case 'memory_search': {
-      // Search across tables
-      const results = [];
+      const results = await service.searchMemory(args.query);
+      const { projects, lessons, sessions } = results;
 
-      // Search projects
-      const { data: projects } = await db
-        .from('projects')
-        .select('*')
-        .or(`name.ilike.%${args.query}%,description.ilike.%${args.query}%,notes.ilike.%${args.query}%`);
-
-      if (projects?.length) {
-        results.push(
-          ...projects.map((p) => ({
-            type: 'project',
-            name: p.name,
-            match: p.description || p.notes,
-          }))
-        );
-      }
-
-      // Search lessons
-      const { data: lessons } = await db
-        .from('creative_memory')
-        .select('*')
-        .ilike('content', `%${args.query}%`);
-
-      if (lessons?.length) {
-        results.push(
-          ...lessons.map((l) => ({
-            type: 'lesson',
-            category: l.category,
-            match: l.content,
-          }))
-        );
-      }
-
-      // Search sessions
-      const { data: sessions } = await db
-        .from('sessions')
-        .select('*')
-        .ilike('summary', `%${args.query}%`);
-
-      if (sessions?.length) {
-        results.push(
-          ...sessions.map((s) => ({
-            type: 'session',
-            date: s.ended_at?.slice(0, 10),
-            match: s.summary,
-          }))
-        );
-      }
-
-      if (results.length === 0) {
+      if (!projects.length && !lessons.length && !sessions.length) {
         return {
           content: [
             { type: 'text', text: `No results found for "${args.query}"` },
@@ -667,8 +471,15 @@ export async function handleMemoryTool(name, args) {
       }
 
       let response = `# Search Results for "${args.query}"\n\n`;
-      for (const r of results) {
-        response += `- [${r.type}] ${r.name || r.category || r.date}: ${r.match?.slice(0, 100)}...\n`;
+
+      for (const p of projects) {
+        response += `- [Project] ${p.name}: ${(p.description || p.notes || '').slice(0, 100)}...\n`;
+      }
+      for (const l of lessons) {
+        response += `- [Lesson] ${l.category}: ${l.content.slice(0, 100)}...\n`;
+      }
+      for (const s of sessions) {
+        response += `- [Session] ${s.ended_at?.slice(0, 10)}: ${(s.summary || '').slice(0, 100)}...\n`;
       }
 
       return { content: [{ type: 'text', text: response }] };

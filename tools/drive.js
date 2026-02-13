@@ -4,46 +4,20 @@
  * Provides read/write/list access to Google Drive for Claude Desktop
  */
 
-import { google } from 'googleapis';
+import { DriveService } from '../src/services/driveService.js';
 
-// Folder IDs for "Life with AI" shared drive
-const FOLDER_IDS = {
-  inbox: process.env.DRIVE_FOLDER_INBOX,
-  in_development: process.env.DRIVE_FOLDER_IN_DEVELOPMENT,
-  ready_for_review: process.env.DRIVE_FOLDER_READY_FOR_REVIEW,
-  published: process.env.DRIVE_FOLDER_PUBLISHED,
-  characters: process.env.DRIVE_FOLDER_CHARACTERS,
-  reference_docs: process.env.DRIVE_FOLDER_REFERENCE_DOCS,
-  world: process.env.DRIVE_FOLDER_WORLD,
-};
+// Suggested folder names for documentation
+const SUGGESTED_FOLDERS = [
+  'inbox',
+  'in_development',
+  'ready_for_review',
+  'published',
+  'characters',
+  'reference_docs',
+  'world',
+];
 
-// Initialize Google Drive client
-let driveClient = null;
-let docsClient = null;
-
-async function getClients() {
-  if (driveClient && docsClient) {
-    return { drive: driveClient, docs: docsClient };
-  }
-
-  const credentialsPath = process.env.GOOGLE_CREDENTIALS_PATH;
-  if (!credentialsPath) {
-    throw new Error('GOOGLE_CREDENTIALS_PATH environment variable not set');
-  }
-
-  const auth = new google.auth.GoogleAuth({
-    keyFile: credentialsPath,
-    scopes: [
-      'https://www.googleapis.com/auth/drive',
-      'https://www.googleapis.com/auth/documents',
-    ],
-  });
-
-  driveClient = google.drive({ version: 'v3', auth });
-  docsClient = google.docs({ version: 'v1', auth });
-
-  return { drive: driveClient, docs: docsClient };
-}
+const folderDescription = `Folder name (e.g., ${SUGGESTED_FOLDERS.join(', ')}). You can also specify any other folder name, and it will be created if it doesn't exist within the configured root.`;
 
 // Tool definitions
 export const driveTools = [
@@ -56,9 +30,7 @@ export const driveTools = [
       properties: {
         folder: {
           type: 'string',
-          description:
-            'Folder name: inbox, in_development, ready_for_review, published, characters, reference_docs, world',
-          enum: Object.keys(FOLDER_IDS),
+          description: folderDescription,
         },
         limit: {
           type: 'number',
@@ -101,8 +73,7 @@ export const driveTools = [
         },
         folder: {
           type: 'string',
-          description: 'Target folder',
-          enum: Object.keys(FOLDER_IDS),
+          description: `Target folder. ${folderDescription}`,
           default: 'in_development',
         },
         file_id: {
@@ -147,8 +118,7 @@ export const driveTools = [
         },
         to_folder: {
           type: 'string',
-          description: 'Destination folder',
-          enum: Object.keys(FOLDER_IDS),
+          description: `Destination folder. ${folderDescription}`,
         },
       },
       required: ['file_id', 'to_folder'],
@@ -158,23 +128,11 @@ export const driveTools = [
 
 // Tool handlers
 export async function handleDriveTool(name, args) {
-  const { drive, docs } = await getClients();
+  const service = await DriveService.initialize();
 
   switch (name) {
     case 'drive_list_files': {
-      const folderId = FOLDER_IDS[args.folder];
-      if (!folderId) {
-        throw new Error(`Unknown folder: ${args.folder}`);
-      }
-
-      const response = await drive.files.list({
-        q: `'${folderId}' in parents and trashed = false`,
-        pageSize: args.limit || 20,
-        fields: 'files(id, name, mimeType, modifiedTime, size)',
-        orderBy: 'modifiedTime desc',
-      });
-
-      const files = response.data.files || [];
+      const files = await service.listFiles(args.folder, args.limit);
       const fileList = files
         .map(
           (f) =>
@@ -196,133 +154,39 @@ export async function handleDriveTool(name, args) {
     }
 
     case 'drive_read_file': {
-      // Get file metadata first
-      const meta = await drive.files.get({
-        fileId: args.file_id,
-        fields: 'name, mimeType',
-      });
-
-      let content;
-      if (meta.data.mimeType === 'application/vnd.google-apps.document') {
-        // Google Doc - use Docs API
-        const doc = await docs.documents.get({
-          documentId: args.file_id,
-        });
-
-        // Extract text from document
-        content = extractTextFromDoc(doc.data);
-      } else {
-        // Regular file - download content
-        const response = await drive.files.get(
-          { fileId: args.file_id, alt: 'media' },
-          { responseType: 'text' }
-        );
-        content = response.data;
-      }
-
+      const { name: fileName, content } = await service.readFile(args.file_id);
       return {
         content: [
           {
             type: 'text',
-            text: `# ${meta.data.name}\n\n${content}`,
+            text: `# ${fileName}\n\n${content}`,
           },
         ],
       };
     }
 
     case 'drive_write_file': {
-      const folderId = FOLDER_IDS[args.folder || 'in_development'];
+      const result = await service.writeFile(
+        args.title,
+        args.content,
+        args.folder,
+        args.file_id
+      );
 
-      if (args.file_id) {
-        // Update existing document
-        await docs.documents.batchUpdate({
-          documentId: args.file_id,
-          requestBody: {
-            requests: [
-              {
-                deleteContentRange: {
-                  range: {
-                    startIndex: 1,
-                    endIndex: 2147483647, // Max int - delete all
-                  },
-                },
-              },
-              {
-                insertText: {
-                  location: { index: 1 },
-                  text: args.content,
-                },
-              },
-            ],
+      return {
+        content: [
+          {
+            type: 'text',
+            text: result.action === 'updated'
+              ? `Updated document "${result.title}" (ID: ${result.id})`
+              : `Created document "${result.title}" in ${args.folder || 'in_development'} (ID: ${result.id})`,
           },
-        });
-
-        // Optionally update title
-        await drive.files.update({
-          fileId: args.file_id,
-          requestBody: { name: args.title },
-        });
-
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Updated document "${args.title}" (ID: ${args.file_id})`,
-            },
-          ],
-        };
-      } else {
-        // Create new document
-        const doc = await docs.documents.create({
-          requestBody: { title: args.title },
-        });
-
-        const docId = doc.data.documentId;
-
-        // Add content
-        if (args.content) {
-          await docs.documents.batchUpdate({
-            documentId: docId,
-            requestBody: {
-              requests: [
-                {
-                  insertText: {
-                    location: { index: 1 },
-                    text: args.content,
-                  },
-                },
-              ],
-            },
-          });
-        }
-
-        // Move to target folder
-        await drive.files.update({
-          fileId: docId,
-          addParents: folderId,
-          fields: 'id, parents',
-        });
-
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Created document "${args.title}" in ${args.folder || 'in_development'} (ID: ${docId})`,
-            },
-          ],
-        };
-      }
+        ],
+      };
     }
 
     case 'drive_search': {
-      const response = await drive.files.list({
-        q: `fullText contains '${args.query}' and trashed = false`,
-        pageSize: args.limit || 10,
-        fields: 'files(id, name, mimeType, modifiedTime, parents)',
-        orderBy: 'modifiedTime desc',
-      });
-
-      const files = response.data.files || [];
+      const files = await service.searchFiles(args.query, args.limit);
       const fileList = files
         .map((f) => `- ${f.name} (ID: ${f.id})`)
         .join('\n');
@@ -341,30 +205,12 @@ export async function handleDriveTool(name, args) {
     }
 
     case 'drive_move_file': {
-      const toFolderId = FOLDER_IDS[args.to_folder];
-      if (!toFolderId) {
-        throw new Error(`Unknown folder: ${args.to_folder}`);
-      }
-
-      // Get current parents
-      const file = await drive.files.get({
-        fileId: args.file_id,
-        fields: 'parents, name',
-      });
-
-      // Move file
-      await drive.files.update({
-        fileId: args.file_id,
-        addParents: toFolderId,
-        removeParents: file.data.parents.join(','),
-        fields: 'id, parents',
-      });
-
+      const result = await service.moveFile(args.file_id, args.to_folder);
       return {
         content: [
           {
             type: 'text',
-            text: `Moved "${file.data.name}" to ${args.to_folder}`,
+            text: `Moved "${result.name}" to ${args.to_folder}`,
           },
         ],
       };
@@ -373,22 +219,4 @@ export async function handleDriveTool(name, args) {
     default:
       throw new Error(`Unknown drive tool: ${name}`);
   }
-}
-
-// Helper to extract text from Google Doc structure
-function extractTextFromDoc(doc) {
-  let text = '';
-  const content = doc.body?.content || [];
-
-  for (const element of content) {
-    if (element.paragraph) {
-      for (const el of element.paragraph.elements || []) {
-        if (el.textRun) {
-          text += el.textRun.content;
-        }
-      }
-    }
-  }
-
-  return text;
 }
