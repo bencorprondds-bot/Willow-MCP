@@ -4,26 +4,17 @@ A Model Context Protocol (MCP) server that transforms Claude Desktop into a pers
 
 ## Features
 
-- **Google Drive Integration**: Read, write, search, and organize documents in your shared Drive
-- **Persistent Memory**: Projects, lessons learned, and creative preferences survive across sessions and machines
-- **Editorial Chorus**: Get feedback from multiple AI personas (harsh critic, supportive reader, copy editor, etc.)
-- **Cross-Machine Sync**: Work from home or office - your context follows you via cloud storage
+- **Google Drive Integration**: Read, write, search, and organize documents. Folders are resolved dynamically, so you can organize your work your way.
+- **Persistent Memory**: Projects, lessons learned, and creative preferences survive across sessions and machines.
+- **Editorial Chorus**: Get feedback from multiple AI personas. Use built-in personas (Harsh Critic, Supportive Reader, etc.) or create your own custom personas.
+- **Cross-Machine Sync**: Work from home or office - your context follows you via cloud storage.
 
 ## Architecture
 
-```
-┌─────────────────────┐         ┌─────────────────────┐
-│   Claude Desktop    │  ←───→  │   Willow MCP        │
-│   (Opus 4.5)        │  JSON   │   (this server)     │
-└─────────────────────┘         └─────────────────────┘
-                                         │
-                    ┌────────────────────┼────────────────────┐
-                    ↓                    ↓                    ↓
-           ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
-           │ Google Drive │    │   Supabase   │    │ Anthropic API│
-           │  (Documents) │    │   (Memory)   │    │   (Chorus)   │
-           └──────────────┘    └──────────────┘    └──────────────┘
-```
+Willow uses a service-based architecture to manage interactions:
+- **DriveService**: Handles Google Drive file operations and dynamic folder resolution.
+- **MemoryService**: Manages persistent state in Supabase.
+- **ChorusService**: Orchestrates AI feedback using Anthropic's API and custom personas.
 
 ## Prerequisites
 
@@ -33,7 +24,7 @@ A Model Context Protocol (MCP) server that transforms Claude Desktop into a pers
 - Google Cloud service account with Drive API access
 - Anthropic API key (for chorus features)
 
-## Installation
+## Installation & Setup
 
 ### 1. Clone the repository
 
@@ -43,45 +34,28 @@ cd Willow-MCP
 npm install
 ```
 
-### 2. Set up Supabase
+### 2. Configure Environment
 
-1. Create a new Supabase project (or use existing)
-2. Go to SQL Editor in Supabase dashboard
-3. Run the migration script:
+We provide an automated setup script to help you configure everything.
 
-```bash
-cat migrations/001_memory_schema.sql
-# Copy and paste into Supabase SQL Editor, then run
-```
+1. **Supabase**: Create a project and run the migrations found in `migrations/` folder in the Supabase SQL Editor.
+   - `migrations/001_memory_schema.sql` (Core memory tables)
+   - `migrations/002_add_personas_and_config.sql` (Personas and config)
 
-4. Get your project URL and service role key from Settings > API
-
-### 3. Configure environment
+2. **Run Setup Script**:
 
 ```bash
-cp .env.example .env
+npm run setup
 ```
+This interactive script will:
+- Prompt for your API keys.
+- Help you authenticate with Google Drive.
+- Create a root folder for Willow (or find an existing one) and standard subfolders.
+- Generate your `.env` file with all necessary configuration.
 
-Edit `.env` with your credentials:
+### 3. Configure Claude Desktop
 
-```env
-# Supabase
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_KEY=your-service-role-key
-
-# Google Drive
-GOOGLE_CREDENTIALS_PATH=/path/to/service-account.json
-DRIVE_FOLDER_INBOX=folder-id
-DRIVE_FOLDER_IN_DEVELOPMENT=folder-id
-# ... etc
-
-# Anthropic (for chorus)
-ANTHROPIC_API_KEY=sk-ant-...
-```
-
-### 4. Configure Claude Desktop
-
-Edit your Claude Desktop config file:
+Add the server to your Claude Desktop config file:
 
 **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
 **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
@@ -93,24 +67,19 @@ Edit your Claude Desktop config file:
       "command": "node",
       "args": ["/full/path/to/Willow-MCP/index.js"],
       "env": {
-        "SUPABASE_URL": "https://your-project.supabase.co",
-        "SUPABASE_KEY": "your-service-role-key",
+        "SUPABASE_URL": "Your Supabase URL",
+        "SUPABASE_KEY": "Your Supabase Key",
         "GOOGLE_CREDENTIALS_PATH": "/path/to/credentials.json",
-        "DRIVE_FOLDER_INBOX": "folder-id",
-        "DRIVE_FOLDER_IN_DEVELOPMENT": "folder-id",
-        "DRIVE_FOLDER_READY_FOR_REVIEW": "folder-id",
-        "DRIVE_FOLDER_PUBLISHED": "folder-id",
-        "DRIVE_FOLDER_CHARACTERS": "folder-id",
-        "DRIVE_FOLDER_REFERENCE_DOCS": "folder-id",
-        "DRIVE_FOLDER_WORLD": "folder-id",
-        "ANTHROPIC_API_KEY": "sk-ant-..."
+        "DRIVE_ROOT_FOLDER_ID": "Your Root Folder ID",
+        "ANTHROPIC_API_KEY": "Your Anthropic Key"
       }
     }
   }
 }
 ```
+*Note: You can copy these values from the `.env` file generated by the setup script.*
 
-### 5. Restart Claude Desktop
+### 4. Restart Claude Desktop
 
 Quit and reopen Claude Desktop. You should see "willow" in the MCP servers list.
 
@@ -126,19 +95,22 @@ Claude will call `memory_start_session` and retrieve your context.
 
 ### Working with Documents
 
+You can ask Claude to save files to any folder name. If the folder doesn't exist inside your Willow root folder, it will be created automatically.
+
 ```
-"List my documents in the in_development folder"
-"Read the latest Arun draft"
-"Save this as 'Arun Chapter 2' in in_development"
-"Move Arun Chapter 1 to published"
+"Save this draft to the 'Mystery Novel' folder"
+"Move chapter 1 to 'Archive'"
+"List files in 'Drafts'"
 ```
 
-### Getting Feedback
+### Getting Feedback & Custom Personas
+
+You can get feedback from standard personas or create your own.
 
 ```
 "Get feedback from the harsh critic on this scene"
-"Run a full review with all personas"
-"Give me 3 quick takes on whether this opening works"
+"Create a new persona called 'Sci-Fi Expert' who focuses on scientific accuracy"
+"Get feedback from the Sci-Fi Expert"
 ```
 
 ### Recording What You Learn
@@ -146,16 +118,7 @@ Claude will call `memory_start_session` and retrieve your context.
 ```
 "Record a lesson: present tense works better for Arun's internal monologue"
 "Show me my creative preferences"
-"What lessons have I learned about pacing?"
 ```
-
-### Ending a Session
-
-```
-"End session - we finished the first draft of chapter 2"
-```
-
-Claude will save a summary for next time.
 
 ## Available Tools
 
@@ -163,7 +126,7 @@ Claude will save a summary for next time.
 
 | Tool | Description |
 |------|-------------|
-| `drive_list_files` | List files in a folder |
+| `drive_list_files` | List files in a folder (dynamic resolution) |
 | `drive_read_file` | Read document content |
 | `drive_write_file` | Create or update a document |
 | `drive_search` | Search files by name/content |
@@ -188,78 +151,25 @@ Claude will save a summary for next time.
 
 | Tool | Description |
 |------|-------------|
-| `chorus_get_feedback` | Feedback from one persona |
+| `chorus_get_feedback` | Feedback from a specific persona |
 | `chorus_full_review` | Multi-persona review |
 | `chorus_quick_takes` | Multiple quick reactions |
 | `chorus_consensus` | Synthesize feedback |
 | `chorus_list_personas` | List available personas |
-
-## Editorial Personas
-
-- **harsh_critic**: Identifies weaknesses, plot holes, pacing issues
-- **supportive_reader**: Focuses on what's working, emotional resonance
-- **copy_editor**: Clarity, redundancy, grammar, tightening prose
-- **genre_expert**: Genre conventions, tropes, market positioning
-- **character_analyst**: Voice consistency, motivation, authenticity
-- **devil_advocate**: Challenges assumptions, alternative interpretations
-
-## Multi-Machine Setup
-
-Both machines need:
-
-1. Clone this repo
-2. Run `npm install`
-3. Same Claude Desktop config (with correct local paths)
-4. Same Supabase credentials (cloud-synced memory)
-5. Same Google credentials (or separate service accounts with shared Drive access)
-
-Memory syncs automatically via Supabase. Documents sync via Google Drive.
-
-## Cost Considerations
-
-- **Claude Desktop**: Covered by your Max subscription ($100/mo)
-- **Supabase**: Free tier is sufficient for personal use
-- **Google Drive**: Free with Google account
-- **Anthropic API**: Chorus uses Haiku (~$0.001 per review)
-
-Typical session: ~$0.01-0.05 in API costs for chorus feedback.
-
-## Troubleshooting
-
-### MCP server not appearing in Claude Desktop
-
-1. Check config file path is correct
-2. Ensure Node.js path is correct (`which node`)
-3. Check Claude Desktop logs for errors
-4. Restart Claude Desktop completely
-
-### Google Drive authentication errors
-
-1. Verify service account has Drive API enabled
-2. Check credentials file path in config
-3. Ensure service account has access to shared drive
-
-### Memory not persisting
-
-1. Check Supabase connection (URL and key)
-2. Verify tables were created (run migration)
-3. Check Supabase logs for errors
+| `chorus_create_persona` | Create a custom persona |
+| `chorus_update_persona` | Update a persona |
+| `chorus_delete_persona` | Delete a persona |
 
 ## Development
 
 ```bash
+# Run tests
+npm test
+
 # Run in development mode with auto-reload
 npm run dev
-
-# Test tools manually
-node index.js
 ```
 
 ## License
 
 MIT
-
-## Related
-
-- [Brain Trust](https://github.com/bencorprondds-bot/Brain-Trust) - Multi-agent creative system (automated)
-- [Model Context Protocol](https://modelcontextprotocol.io/) - MCP documentation
